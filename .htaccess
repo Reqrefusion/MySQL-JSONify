@@ -1,0 +1,12 @@
+# Keep configuration, documentation and development files private.
+<FilesMatch "(^\.|^details\.php|^config\.php$|\.(sql|templ|md|log|sh)$)">
+    Require all denied
+</FilesMatch>
+<IfModule mod_alias.c>
+    RedirectMatch 404 "/(\.git|\.github|classes|jwtclasses|tests|tools)(/|$)"
+</IfModule>
+
+# Some hosts drop this header before PHP sees it; logins need it.
+<IfModule mod_setenvif.c>
+    SetEnvIf Authorization "(.+)" HTTP_AUTHORIZATION=$1
+</IfModule>

@@ -1,62 +1,82 @@
 <?php
 
-return
-    array(
-        "author" => "NICKLAS ENVALL,TURAN FURKAN TOPAK",
-        "version" => "2",
-        "serverKey" => "5f2b5cdbe5194f10b3241568fe4e2b24",
-        //"headerPrivateToken" => "X_PRIVATE_KEY",
-        //"headerPublicToken" => "X_PUBLIC_KEY",
-        "login" =>
-            array(
-                "table" => "users",
-                "userId" => "id",
-                "username" => "username",
-                "password" => "password",
-                "authorityLevel" => "authority",
-                "expirationRemainingHours" => "6"
-            ),
-        "database" =>
-            array(
-                "host" => "localhost",
-                "dbname" => "mysql-jsonify",
-                "username" => "XXX",
-                "password" => "XXX"
-            ),
+/**
+ * Configuration template. Easiest: run `php tools/setup.php`, which writes
+ * details.php for you. By hand: copy this file to details.php and edit it.
+ *
+ * LEVELS: a lower number means more privilege, 0 is the administrator.
+ * Each path names the level needed to select, insert, update and delete.
+ * Leave one out and reading is public, writing is for administrators only.
+ */
+return array(
 
-        "paths" =>
-            array(
-                "path" =>
-                    array(
-                        "name" => "MYSQL-TABLE-NAME",
-                        "select" => "1",
-                        "insert" => "1",
-                        "update" => "1",
-                        "notUpdate" =>
-                            array(
-                                "tableName" => "0"
-                            ),
-                        "delete" => "1"
-                    ),
-                "users" =>
-                    array(
-                        "name" => "users",
-                        "select" => "0",
-                        "insert" => "0",
-                        "update" => "0",
-                        "delete" => "0"
-                    ),
-                "products" =>
-                    array(
-                        "name" => "Shop_Products",
-                        "insert" => "1",
-                        "update" => "1",
-                        "ifUpdate" =>
-                            array(
-                                "user_id" => "0"
-                            ),
-                        "delete" => "1",
-                        "key" => "id_product"
-                    )
-            )
-    );
+    // Signs login tokens. Must be your own random value, 32+ characters:
+    //     php -r "echo bin2hex(random_bytes(32));"
+    "serverKey" => "CHANGE-ME",
+
+    "database" => array(
+        "host" => "localhost",
+        // "port" => 3306,
+        "dbname" => "mysql-jsonify",
+        "username" => "XXX",
+        "password" => "XXX",
+    ),
+
+    // Level of visitors who are not logged in.
+    "guestLevel" => 999,
+
+    // Most rows returned by one request.
+    "maxLimit" => 1000,
+
+    // Other websites whose JavaScript may call this API, for example
+    // array("https://app.example.com"). null = only this site.
+    "allowOrigin" => null,
+
+    // Optional token header pair for trusted servers.
+    // "headerPrivateToken" => "HTTP_X_PRIVATE_KEY",
+    // "headerPublicToken"  => "HTTP_X_PUBLIC_KEY",
+    // "headerTokenLevel"   => 0,
+
+    // The table holding your users. Its password column is always hidden and
+    // always stored as a hash. Remove this block to switch login off.
+    "login" => array(
+        "table" => "users",
+        "userId" => "id",
+        "username" => "username",
+        "password" => "password",       // VARCHAR(255)
+        "authorityLevel" => "authority",
+        "expirationRemainingHours" => 6,
+        "maxAttempts" => 5,             // wrong passwords allowed ...
+        "lockMinutes" => 15,            // ... within this many minutes
+    ),
+
+    "paths" => array(
+
+        // api.php/products
+        "products" => array(
+            "name" => "Shop_Products",
+            "select" => 999,
+            "insert" => 1,
+            "update" => 1,
+            "delete" => 1,
+            // Everyone above level 0 can only add, change and delete rows
+            // whose user_id is their own. Add "read" => true to limit
+            // reading in the same way.
+            "owner" => array("column" => "user_id", "bypassLevel" => 0),
+        ),
+
+        // api.php/users
+        "users" => array(
+            "name" => "users",
+            "select" => 0,
+            "insert" => 0,
+            "update" => 0,
+            "delete" => 0,
+            // More options, for any path:
+            // "hidden"    => array("secret_note"),   never shown
+            // "hashed"    => array("pin"),           stored as a hash
+            // "notUpdate" => array("status" => 0),   writable from level 0
+            // "key"       => "code",                 id column, if no primary key
+        ),
+    ),
+);

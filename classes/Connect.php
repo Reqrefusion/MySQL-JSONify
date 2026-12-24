@@ -1,167 +1,128 @@
 <?php
 
+/** Thin PDO wrapper: prepared statements only, errors logged and not shown. */
 class Connect
 {
-    protected $db;
-    public $connectInfo;
-    public $obj;
-    private $array;
+    private PDO $db;
+    private array $schemas = array();
 
-    /**
-     * Constructor
-     * @param $dsn string The dsn to the database-file
-     * @return void
-     */
-    public
-    function __construct($obj)
+    public function __construct(array $conf)
     {
-        // Server
-        $this->obj = $obj;
-        $this->array = array(
-            "dsn" => "mysql:host=$obj[host];dbname=$obj[dbname]",
-            "login" => "$obj[username]",
-            "password" => "$obj[password]",
-            "options" => array(PDO::MYSQL_ATTR_INIT_COMMAND => "SET NAMES 'UTF8'"),
+        $dsn = 'mysql:host=' . $conf['host'] . ';dbname=' . $conf['dbname'] . ';charset=utf8mb4';
+        if (!empty($conf['port'])) {
+            $dsn .= ';port=' . (int)$conf['port'];
+        }
+        // Report rows matched, not rows changed: saving identical values is
+        // then distinguishable from "no such row".
+        $foundRows = class_exists('Pdo\\Mysql')
+            ? constant('Pdo\\Mysql::ATTR_FOUND_ROWS') : constant('PDO::MYSQL_ATTR_FOUND_ROWS');
+        try {
+            $this->db = new PDO($dsn, $conf['username'], $conf['password'], array(
+                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                PDO::ATTR_EMULATE_PREPARES => false,
+                $foundRows => true,
+            ));
+        } catch (PDOException $e) {
+            error_log('[MySQL-JSONify] DB connection failed: ' . $e->getMessage());
+            throw new ApiException('Service temporarily unavailable', 503);
+        }
+    }
+
+    private function run(string $sql, array $params): PDOStatement
+    {
+        try {
+            $stmt = $this->db->prepare($sql);
+            foreach (array_values($params) as $i => $value) {
+                $type = is_int($value) ? PDO::PARAM_INT : ($value === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+                $stmt->bindValue($i + 1, is_bool($value) ? (string)(int)$value : $value, $type);
+            }
+            $stmt->execute();
+            return $stmt;
+        } catch (PDOException $e) {
+            throw $this->translate($e);
+        }
+    }
+
+    /** Turn common data errors into useful 4xx answers without leaking SQL. */
+    private function translate(PDOException $e): Exception
+    {
+        $code = (int)($e->errorInfo[1] ?? 0);
+        $known = array(
+            1062 => array('A row with this unique value already exists', 409),
+            1451 => array('Other rows still refer to this row', 409),
+            1452 => array('A referenced row does not exist', 409),
+            1048 => array('A required field is empty', 400),
+            1364 => array('A required field is missing', 400),
+            1406 => array('A value is too long', 400),
+            1264 => array('A number is out of range', 400),
+            1265 => array('A value has the wrong format', 400),
+            1292 => array('A value has the wrong format', 400),
+            1366 => array('A value has the wrong format', 400),
+            4025 => array('A value is not allowed by the table rules', 400),
+            3819 => array('A value is not allowed by the table rules', 400),
         );
-        $databaseConfig = $this->array;
-
-        try {
-            $db = new PDO(...array_values($databaseConfig));
-            $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-            $this->db = $db;
-        } catch (PDOException $e) {
-            print "Error!: " . $e->getMessage() .
-                "<br/>";
-            throw new PDOException("Could not connect to database, hiding details.");
+        if (isset($known[$code])) {
+            return new ApiException($known[$code][0], $known[$code][1]);
         }
+        error_log('[MySQL-JSONify] Query failed: ' . $e->getMessage());
+        return new ApiException('Database error', 500);
     }
 
-    public
-    function startResponse($data, $sql)
+    public function rows(string $sql, array $params = array()): array
     {
-        if (!is_object($data)) return;
-        // Based on method, do GET, POST, PUT, DELETE
-        switch ($data->method) {
-            case 'GET':
-                if (!$data->statementPass) {
-                    return json_encode(array('info' => $data->loginInfo['login']['error']));
-                }
-                return $this->jsonResponse($sql->sql, $data->sqlParams, returnInfo($data, $sql, $this), $data);
-            case 'POST':
-                if ($data->params["statement"] and $data->params["statement"] === "login"
-                    and getPOST('username') and getPOST('password')) {
-                    $this->connectInfo['login'] = $data->loginJwt($this);
-                    return $this->jsonResponse($sql->sql['GET'], $data->sqlParams, returnInfo($data, $sql, $this), $data);
-                } elseif (isset($data->params["token"])) {
-                    if ($data->statementPass) {
-                        $this->connectInfo['login'] = $data->loginInfo['login'];
-                        $this->execute($sql->sql['POST']);
-                    }
-                    $this->connectInfo['login'] = $data->loginInfo['login'];
-                    return $this->jsonResponse($sql->sql['GET'], $data->sqlParams, returnInfo($data, $sql, $this), $data);
-                } elseif ($data->external_auth) {
-                    debug('external auth, executing sql', $sql);
-                    $this->execute($sql->sql['POST']);
-                    if (isset($this->connectInfo['lastInsertId']))
-                        return $this->jsonResponse("SELECT * FROM `$data->table` WHERE $data->idCol=" . $this->connectInfo['lastInsertId']);
-                    else {
-                        debug('last insert: ', $this->connectInfo);
-                        return $this->jsonResponse("SELECT NOW()");
-                    }
-                }
-                break;
-            case 'PUT':
-                $data->putParams = array_values(array_filter($data->putParams, function ($v) {
-                    return !is_null($v);
-                }));
-                $this->execute($sql->sql, $data->putParams);
-                // error_log($this->connectInfo['executeStatus']);
-                return $this->jsonResponse("SELECT * FROM `$data->table` WHERE $data->idCol=" . end($data->putParams));
-            case 'DELETE':
-                debug(print_r($data->sqlParams, true));
-                $this->execute($sql->sql, $data->sqlParams);
-                if ("Successful" !== $this->connectInfo['executeStatus']) {
-                    http_response_code(599 /* custom */);
-                    return json_encode(array('info' => $this->connectInfo));
-                } else
-                    return $this->jsonResponse("SELECT * FROM `$data->table`");
-        }
+        return $this->run($sql, $params)->fetchAll();
     }
 
-    public
-    function execute($sql, $sqlParams = null)
+    public function row(string $sql, array $params = array()): ?array
     {
-        try {
-            debug('[execute] ', $sql);
-            debug('[execute] ', $sqlParams);
-            $stmt = $this->db->prepare($sql);
-            if ($stmt === false) {
-                debug('error on sql query', $stmt->errorInfo());
-                $this->connectInfo['executeStatus'] = $stmt->errorCode();
+        return $this->run($sql, $params)->fetch() ?: null;
+    }
+
+    public function count(string $sql, array $params = array()): int
+    {
+        return (int)$this->run($sql, $params)->fetchColumn();
+    }
+
+    /** Run a write and return the number of matched rows. */
+    public function write(string $sql, array $params = array()): int
+    {
+        return $this->run($sql, $params)->rowCount();
+    }
+
+    public function lastInsertId(): string
+    {
+        return (string)$this->db->lastInsertId();
+    }
+
+    /** Column details keyed by column name. */
+    public function schema(string $table): array
+    {
+        if (!isset($this->schemas[$table])) {
+            $columns = array();
+            foreach ($this->rows(
+                'SELECT COLUMN_NAME AS name, DATA_TYPE AS type, IS_NULLABLE AS nullable, ' .
+                'COLUMN_DEFAULT AS def, COLUMN_KEY AS keytype, EXTRA AS extra, ' .
+                'CHARACTER_MAXIMUM_LENGTH AS maxlen FROM INFORMATION_SCHEMA.COLUMNS ' .
+                'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION',
+                array($table)) as $c) {
+                $columns[$c['name']] = array(
+                    'name' => $c['name'],
+                    'type' => strtolower($c['type']),
+                    'nullable' => $c['nullable'] === 'YES',
+                    'hasDefault' => $c['def'] !== null,
+                    'primary' => $c['keytype'] === 'PRI',
+                    'autoIncrement' => stripos($c['extra'], 'auto_increment') !== false,
+                    'generated' => preg_match('/(VIRTUAL|STORED|PERSISTENT)/i', $c['extra']) === 1,
+                    'maxLength' => $c['maxlen'] === null ? null : (int)$c['maxlen'],
+                );
             }
-            if ($stmt->execute($sqlParams)) {
-                debug($sql . ' <== SUCCESS');
-                $this->connectInfo['executeStatus'] = "Successful";
-                $this->connectInfo['lastInsertId'] = $this->db->lastInsertId();
-            } else {
-                debug('error on sql query', $stmt->errorInfo());
-                $this->connectInfo['executeStatus'] = $stmt->errorCode();
+            if (!$columns) {
+                error_log("[MySQL-JSONify] Configured table '$table' does not exist");
+                throw new ApiException('Server is not configured correctly', 500);
             }
-        } catch (PDOException $e) {
-            debug('Exception SQL', $e->getMessage());
-            $this->connectInfo['executeStatus'] = 'Error';
-            $this->connectInfo['executeMessage'] = $e->getMessage();
-        } catch (Exception $e) {
-            $this->connectInfo['executeStatus'] = $e->getMessage();
+            $this->schemas[$table] = $columns;
         }
-    }
-
-    public
-    function rowCount($sql)
-    {
-        $stmt = $this->db->prepare($sql);
-        $stmt->execute();
-        return $stmt->rowCount();
-    }
-
-    // Fetches from MySQL DB and returns as JSON
-    public
-    function jsonResponse($sql, $sqlParams = null, $info = null, $data = null)
-    {
-
-        if (@is_null(@$data->tableProperty["select"]) or
-            (!isset($this->connectInfo) && isset($data) && !isset($data->login)) or
-            (@$this->connectInfo['login'] and @$data->tableProperty['select'] >= @$this->connectInfo['login']->authorityLevel)) {
-            $stmt = $this->db->prepare($sql);
-            try {
-                $stmt->execute($sqlParams);
-            } catch (PDOException $e) {
-                return json_encode(array('info' => $e->getMessage(), 'stack' => $e->getTraceAsString(), 'request' => $sql));
-            }
-            //info added page number, id etc.
-            return json_encode(array('info' => $info, 'data' => $stmt->fetchAll(PDO::FETCH_ASSOC), JSON_PRETTY_PRINT)
-            );
-        } else {
-            $info['error'] = "Authority level not enough to get answer";
-            return json_encode(array('info' => $info));
-        }
-    }
-
-    // get res with one fetch
-    public
-    function fetchArray($sql)
-    {
-        $stmt = $this->db->prepare($sql);
-        $stmt->execute();
-        return $stmt->fetchAll(PDO::FETCH_COLUMN);
-    }
-
-    // get res with one fetch
-    public
-    function fetchOneRow($sql, $executeArray = null)
-    {
-        $stmt = $this->db->prepare($sql);
-        $stmt->execute($executeArray);
-        return $stmt->fetch(PDO::FETCH_ASSOC);
+        return $this->schemas[$table];
     }
 }
