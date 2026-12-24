@@ -1,25 +1,33 @@
 <?php
-require(__DIR__ . '/Base62.php');
 
-class headerToken
+/**
+ * Optional HMAC header token for trusted machine-to-machine callers.
+ *
+ * The token is HMAC-SHA256 over "<public>:" keyed with the server secret, then
+ * Base62-encoded for a compact, URL/header-safe value. Verification uses a
+ * constant-time comparison to avoid timing attacks.
+ *
+ * SECURITY: MD5 (used by the original implementation) has been replaced with
+ * SHA-256, and strcasecmp() with hash_equals().
+ */
+require_once(__DIR__ . '/Base62.php');
+
+class HeaderToken
 {
+    private const ALGO = 'sha256';
+
     public function verifyToken(string $public, string $providedToken, string $secretKey): bool
     {
-        $verif_access_key = $public . ':';
-
-        $res = Base62::encode(hash_hmac('md5', $verif_access_key, $secretKey));
-        if (strcasecmp($res, $providedToken) === 0) {
-            debug('accepted key ' . $res);
-            return true;
-        } else {
-            debug("hash computed => " . $res);
-            debug("hash given    => " . $providedToken);
+        if ($public === '' || $providedToken === '' || $secretKey === '') {
+            return false;
         }
-        return false;
+        $expected = $this->mkToken($public, $secretKey);
+        return hash_equals($expected, $providedToken);
     }
 
     public function mkToken(string $public, string $secretKey): string
     {
-        return Base62::encode(hash_hmac('md5', $public . ':', $secretKey));
+        $hmac = hash_hmac(self::ALGO, $public . ':', $secretKey);
+        return Base62::encode($hmac);
     }
 }

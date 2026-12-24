@@ -1,325 +1,130 @@
 # MySQL-JSONify
 
-A RESTful API made with PHP to convert MySQL to JSON.
--------------
+Turns a MySQL or MariaDB database into a JSON API, with a small admin screen.
+Plain PHP, no framework and no Composer, so it also runs on shared hosting.
 
-Table of contents
+[Türkçe kısa anlatım](README.tr.md)
 
-- Introduction
-- Setup
-- Paths/table
-- Parameters
-- Examples (GET, POST, PUT, DELETE)
+## Setup
 
-Introduction
--------------
-This is a RESTful API created with PHP.  You connect your MySQL database which allows you to CRUD (GET, POST, PUT, DELETE).
-
-The responses are in JSON. You can use parameters to create SQL-statmenents (safely) before fetching data.
-
-The difference of this library from similar ones is that it works easily on cheap shared servers.
-
-Setup
--------------
-
-In the `details.php` file you can type in your database information, so the Connect-class knows where to fetch the data.
+Needs PHP 7.4+ with PDO MySQL, and MySQL 5.7+ or MariaDB 10.3+.
 
 ```
-"database" =>
-    array(
-         "host" => "XXX",
-         "dbname" => "XXX",
-         "username" => "XXX",
-         "password" => "XXX"
-    ),
-
+php tools/setup.php              # asks for your database, writes details.php
+php -S 127.0.0.1:8000            # try it locally
 ```
 
-Paths
--------------
+Open `http://127.0.0.1:8000/index.php` for the admin screen, or
+`api.php/<table>` for JSON. Without a command line, copy `details.php.templ` to
+`details.php` and edit it. For the demo, import `mysql-jsonify.sql` first; its
+users are `Nicklas766` / `pass1` (admin) and `Steve` / `pass4`. Never use that
+demo data on a public site.
 
-You can connect your MySQL-tables to the URL path, by editing the `details.php` file. To add more simply name your path and then the table.
+The configuration can live outside the web folder: point the environment
+variable `JSONIFY_CONFIG` at it. `.htaccess` protects private files on Apache.
+**nginx ignores it**, so deny `details.php`, `*.sql`, `*.templ`, `.git`, `tests`
+and `tools` there yourself.
 
-```
-"paths" =>
-    array(
-         "path" => "MYSQL-TABLE-NAME",
-         "users" => "users",
-         "products" => "Shop_Products"
-    )
-```
+## Reading
 
-If we would request data from `api.php/products`  then we would receive data from the table "Shop_Products". So you choose the path and which table to connect it to.
+| Request | Result |
+| --- | --- |
+| `GET api.php/products` | all rows, up to `maxLimit` |
+| `GET api.php/products/5` | one row, 404 if missing |
+| `?select=product_name,price` | only these columns |
+| `?order=price,desc;id` | sorted; `order=desc` alone means by id |
+| `?limit=20&page=2` or `&offset=20` | one page |
+| `?search=laptop` | text in any column |
+| `?where[category]=Laptop&where[price][gt]=500` | all conditions must match |
+| `?filter=Laptop,category,eq,AND;500,price,gt` | compact filter |
 
-Parameters
--------------
-The data is fetched with a SQL-statement. Therefore you can with parameters decide fairly good how you would like it to look like.
-
-Available params
-```
-["select", "order", "id",  "limit", "offset",  "page", "filter"]
-```
-
-So let's go through how the SQL-statements can look like,
-
-
-Basic
-```
- api.php/products == SELECT * FROM Shop_Products
-
- api.php/products?select=name == SELECT name FROM Shop_Products
-
- api.php/products?order=asc == SELECT * FROM Shop_Products ORDER BY asc
-
- api.php/users?id=1 == SELECT * FROM users WHERE id = :id
+```json
+{ "info": { "rowCount": 10, "tableRows": ["id", "price"], "page": 1, "limit": 2, "numberOfPages": 5, "id": "id" },
+  "data": [ { "id": 1, "price": 600 }, { "id": 2, "price": 450 } ] }
 ```
 
-Limit
-```
+Operators for `where` and `filter`:
 
- api.php/users?limit=5 == SELECT * FROM users LIMIT 5
+| | | | |
+| --- | --- | --- | --- |
+| `eq` `neq` | equal, not equal | `cs` `ncs` | contains, does not |
+| `lt` `le` `gt` `ge` | less, greater | `sw` `ew` | starts, ends with |
+| `bt` `nbt` | between two values | `lk` `nlk` | LIKE with your own `%` |
+| `in` `nin` | in a list | `is` `nis` | is NULL, is not NULL |
 
- api.php/users?offset=3 == SELECT * FROM users LIMIT 18446744073709551610 OFFSET 3
+In `filter`, each part is `value,column,operator`. The `AND`, `OR` or `XOR`
+that joins two parts goes at the end of the first one; `OR` is the default.
+Prefer `where` or `search` for text typed by people: in `filter`, commas,
+semicolons and words such as `and` have a meaning.
 
- api.php/users?limit=2&offset=3 == SELECT * FROM users LIMIT 2 OFFSET 3
- 
- api.php/users?limit=2&page=7 == SELECT * FROM users LIMIT 2 OFFSET 12
-```
----
-Examples (GET, POST, PUT, DELETE)
-===
-For the following examples we will use the following SQL-setup code.
-
-```
-
-CREATE TABLE `users`
-(
-  `id` INT AUTO_INCREMENT PRIMARY KEY NOT NULL,
-  `username` VARCHAR(120) UNIQUE,
-  `password` VARCHAR(120),
-  `authority` VARCHAR(120)
-
-) ENGINE INNODB CHARACTER SET utf8 COLLATE utf8_swedish_ci;
-
-
-INSERT INTO `users` (`username`, `password`, `authority`) VALUES
-    ("Nicklas766", "pass1", "admin"),
-    ("Rasmus Lerdorf", "pass2", "admin"),
-    ("Jessica", "pass3", "admin"),
-    ("Steve", "pass4", "user"),
-    ("Adam", "pass5", "user");
+## Logging in
 
 ```
-
-
-GET
--------------
-
-`api.php/users`
-```
-[
-    {
-        "id": "1",
-        "username": "Nicklas766",
-        "password": "pass1",
-        "authority": "admin"
-    },
-    {
-        "id": "2",
-        "username": "Rasmus Lerdorf",
-        "password": "pass2",
-        "authority": "admin"
-    },
-...
-
-```
-`api.php/users?order=asc,username`
-
-```
-[
-    {
-        "id": "5",
-        "username": "Adam",
-        "password": "pass5",
-        "authority": "user"
-    },
-    {
-        "id": "2",
-        "username": "Rasmus Lerdorf",
-        "password": "pass2",
-        "authority": "admin"
-    },
-...
-
-```
-`api.php/users?order=desc`
-
-```
-[
-    {
-        "id": "5",
-        "username": "Adam",
-        "password": "pass5",
-        "authority": "user"
-    },
-    {
-        "id": "4",
-        "username": "Steve",
-        "password": "pass4",
-        "authority": "user"
-    },
-...
+POST api.php/login      {"username": "...", "password": "..."}
 ```
 
-`api.php/users?select=username`
-```
-[
-    {
-        "username": "Adam"
-    },
-    {
-        "username": "Jessica"
-    },
-    {
-        "username": "Nicklas766"
-    },
-    {
-        "username": "Rasmus Lerdorf"
-    },
-    {
-        "username": "Steve"
-    }
-]
-...
+Send the token from `info.login.token` with later requests:
+`Authorization: Bearer <token>`. The older `POST api.php/users?statement=login`
+and `?token=` still work, but tokens in URLs end up in server logs.
+
+Changing or deleting a user, or their password, takes effect immediately.
+
+## Writing
+
+| Request | Result |
+| --- | --- |
+| `POST api.php/products` | add a row, answers 201 with the row |
+| `PATCH api.php/products/5` | change the fields you send (`PUT` does the same) |
+| `DELETE api.php/products/5` | delete the row |
+
+Bodies are JSON or form data. JSON `null` empties a field. Instead of an id you
+can use `where` or `filter` to change several rows; without any condition the
+request is refused. If your host blocks PATCH and DELETE, use
+`POST api.php/products?statement=update` (or `delete`) with the id in the body.
+Fields that were not written are listed in `info.ignored`.
+
+Errors look like `{"error": "message"}` with status 400, 401, 403, 404, 405,
+409 (duplicate or still in use), 429 (too many logins), 500 or 503.
+
+## Permissions
+
+Every user has a level; **lower means more power** and 0 is the administrator.
+Each path in `details.php` says which level is needed:
+
+```php
+"products" => array(
+    "name" => "Shop_Products",       // the table
+    "select" => 999, "insert" => 1, "update" => 1, "delete" => 1,
+    "owner" => array("column" => "user_id", "bypassLevel" => 0),
+),
 ```
 
-`api.php/users?select=username,password`
-```
-[
-    {
-        "username": "Adam"
-        "password": "pass5"
-    },
-    {
-        "username": "Jessica"
-        "password": "pass3"
-    },
-    {
-        "username": "Nicklas766"
-        "password": "pass1"
-    },
-    {
-        "username": "Rasmus Lerdorf"
-        "password": "pass2"
-    },
-    {
-        "username": "Steve"
-        "password": "pass4"
-    }
-]
-...
-```
-`api.php/users?filter=Adam`
+With `owner`, everyone above `bypassLevel` can only add, change and delete rows
+that carry their own user id. Add `"read" => true` to limit reading as well.
+**Leaving out `select` makes a path public**; leaving out a write makes it
+admin-only. Other options (`hidden`, `hashed`, `notUpdate`, `key`) are explained
+in `details.php.templ`.
+
+## API description
+
+`api.php/openapi.json` describes the tables the caller may use, in OpenAPI 3
+format. Import it into Postman, Insomnia or Swagger UI.
+
+## Limits
+
+- Tables whose primary key has several columns can be read and filtered, but
+  not addressed by id.
+- There are no joins; create a database view and offer that instead.
+
+## Tests
 
 ```
-[
-    {
-        "id": "5",
-        "username": "Adam",
-        "password": "pass5",
-        "authority": "user"
-    },
-	]
-...
+TEST_DB=jsonify_test TEST_USER=root TEST_PASS=secret php tests/run.php
 ```
 
-POST
--------------
-You can send in the column names as parameters name. If the value is empty then it will be null.
+Use an empty database: the sample tables in it are replaced.
 
-So with  the following parameters,
-```
-username = Anna
-password = pass6
-authority = user
+## License
 
-```
-
-`POST api.php/users`
-
-```
-{
-    "id": "6",
-    "username": "Anna",
-    "password": "pass6",
-    "authority": "user"
-}
-```
-
-PUT
--------------
-You can send in the column names as parameters, in order to update the rows.
-`api.php/users?username=Amanda&password=pass3UPDATED&id=3&authority=user`
-
-
-Before
-```
-   {
-        "id": "3",
-        "username": "Jessica",
-        "password": "pass3",
-        "authority": "admin"
-    }
-```
-After (this is also the response)
-```
-[
-    {
-        "id": "3",
-        "username": "Amanda",
-        "password": "pass3UPDATED",
-        "authority": "user"
-    }
-]
-```
-
-
-DELETE
--------------
-You can delete by sending in the ID, response will return the entire table. So in this case user "Nicklas766" should be removed.
-`api.php/users?id=1`
-
-```
-[
-    {
-        "id": "2",
-        "username": "Rasmus Lerdorf",
-        "password": "pass2",
-        "authority": "admin"
-    },
-    {
-        "id": "3",
-        "username": "Amanda",
-        "password": "pass3UPDATED",
-        "authority": "user"
-    },
-    {
-        "id": "4",
-        "username": "Steve",
-        "password": "pass4",
-        "authority": "user"
-    },
-    {
-        "id": "5",
-        "username": "Adam",
-        "password": "pass5",
-        "authority": "user"
-    },
-    {
-        "id": "6",
-        "username": "Anna",
-        "password": "pass6",
-        "authority": "user"
-    }
-]
-```
+MIT, see [LICENSE](LICENSE). Bundled: [firebase/php-jwt](https://github.com/firebase/php-jwt)
+(BSD-3-Clause) and [Base62x](https://github.com/wadelau/Base62x).
