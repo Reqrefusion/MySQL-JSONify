@@ -6,7 +6,8 @@ Please report vulnerabilities privately to the maintainer, not in an issue.
 1. Use HTTPS. Passwords and tokens are readable without it.
 2. Check that `details.php` cannot be opened in a browser. `.htaccess` handles
    this on Apache only.
-3. Go through every path: leaving out `select` makes it public.
+3. Go through `permissions`, above all the rules for `everyone`,
+   `logged_in` and `*`.
 4. Give the API its own MySQL account, limited to the tables it needs.
 5. Do not use the sample users, and do not create a `.debug` file.
 6. Delete `index.php` if you do not need the admin screen.

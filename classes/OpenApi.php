@@ -8,7 +8,8 @@
 class OpenApi
 {
     /** @param Resource[] $resources */
-    public static function build(array $resources, string $server, bool $login): array
+    public static function build(array $resources, callable $resource, Connect $db, string $server,
+        bool $login): array
     {
         $paths = array();
         foreach ($resources as $res) {
@@ -17,10 +18,15 @@ class OpenApi
                 continue;
             }
             $can = array_flip($ops);
-            $body = array('required' => true, 'content' => array('application/json' => array(
-                'schema' => array('type' => 'object', 'properties' => self::properties($res, true)))));
+            $body = function (string $op) use ($res) {
+                return array('required' => true, 'content' => array('application/json' => array(
+                    'schema' => array('type' => 'object', 'properties' => self::properties($res, $op)))));
+            };
             $collection = array('x-table' => array(
-                'path' => $res->path, 'id' => $res->idCol, 'operations' => $ops, 'columns' => self::columns($res)));
+                'path' => $res->path, 'title' => $res->conf['title'] ?? $res->path, 'id' => $res->idCol,
+                'operations' => $ops, 'deleteScope' => $res->scope('delete'),
+                'menu' => $res->conf['menu'] ?? true,
+                'columns' => self::columns($res, $resource, $db)));
             $item = array('parameters' => array(array('name' => 'id', 'in' => 'path', 'required' => true,
                 'schema' => array('type' => 'string'))));
 
@@ -29,10 +35,10 @@ class OpenApi
                 $item['get'] = self::operation($res, 'Read one row');
             }
             if (isset($can['insert'])) {
-                $collection['post'] = self::operation($res, 'Add a row', '201') + array('requestBody' => $body);
+                $collection['post'] = self::operation($res, 'Add a row', '201') + array('requestBody' => $body('insert'));
             }
             if (isset($can['update'])) {
-                $item['patch'] = self::operation($res, 'Change a row') + array('requestBody' => $body);
+                $item['patch'] = self::operation($res, 'Change a row') + array('requestBody' => $body('update'));
             }
             if (isset($can['delete'])) {
                 $item['delete'] = self::operation($res, 'Delete a row');
@@ -52,7 +58,7 @@ class OpenApi
         }
         return array(
             'openapi' => '3.0.3',
-            'info' => array('title' => 'MySQL-JSONify', 'version' => '4.0.0'),
+            'info' => array('title' => 'MySQL-JSONify', 'version' => '5.0.0'),
             'servers' => array(array('url' => $server)),
             'components' => array('securitySchemes' => array(
                 'bearer' => array('type' => 'http', 'scheme' => 'bearer', 'bearerFormat' => 'JWT'))),
@@ -68,7 +74,7 @@ class OpenApi
                 'schema' => array('type' => 'object', 'properties' => array(
                     'info' => array('type' => 'object'),
                     'data' => array('type' => 'array', 'items' => array('type' => 'object',
-                        'properties' => self::properties($res, false)))))))),
+                        'properties' => self::properties($res, 'select')))))))),
             'default' => array('description' => '{"error": "message"}')));
     }
 
@@ -94,37 +100,70 @@ class OpenApi
         return in_array($type, array('float', 'double'), true) ? 'number' : 'string';
     }
 
-    private static function writable(Resource $res, array $c): bool
+    /** Request or response properties for one action. */
+    private static function properties(Resource $res, string $op)
     {
-        return !$c['autoIncrement'] && !$c['generated'] && $res->mayWrite($c['name'])
-            && !isset($res->ownershipPreview()[$c['name']]);
-    }
-
-    private static function properties(Resource $res, bool $forWrite)
-    {
+        $names = $op === 'select' ? array_merge($res->columns, $res->masked) : array_keys($res->writable($op));
         $out = array();
         foreach ($res->schema as $name => $c) {
-            $secret = in_array($name, $res->hashed, true);
-            if ($forWrite ? (self::writable($res, $c) && ($secret || in_array($name, $res->columns, true)))
-                : in_array($name, $res->columns, true)) {
-                $out[$name] = array('type' => self::jsonType($c['type']), 'nullable' => $c['nullable'])
+            if (in_array($name, $names, true)) {
+                $secret = in_array($name, $res->hashed, true);
+                $type = $c['type'] === 'list'
+                    ? array('type' => 'array', 'items' => array('type' => 'string'))
+                    : array('type' => self::jsonType($c['type']));
+                $out[$name] = $type + array('nullable' => $c['nullable'])
+                    + ($c['options'] !== null ? array('enum' => $c['options']) : array())
                     + ($secret ? array('format' => 'password', 'writeOnly' => true) : array());
             }
         }
         return $out ?: new stdClass();
     }
 
-    private static function columns(Resource $res): array
+    /** The rows a field can point to, as far as the caller may see them. */
+    private static function choices(array $rel, callable $resource, Connect $db): ?array
     {
+        $target = $resource((string)$rel['to']);
+        if (!in_array($rel['label'], $target->columns, true)) {
+            return null;
+        }
+        $sql = 'SELECT v.' . backTick($rel['id']) . ' AS id, v.' . backTick($rel['label']) . ' AS label FROM ' .
+            backTick($target->table) . ' AS v';
+        $params = array();
+        if ($target->readOwnOnly) {
+            $sql .= ' WHERE ' . $target->ownCondition();
+            $params[] = $target->userId();
+        }
+        return $db->rows($sql . ' ORDER BY 2 LIMIT 500', $params);
+    }
+
+    private static function columns(Resource $res, callable $resource, Connect $db): array
+    {
+        $insert = $res->writable('insert');
+        $update = $res->writable('update');
         $out = array();
         foreach ($res->schema as $name => $c) {
-            $visible = in_array($name, $res->columns, true);
-            $secret = in_array($name, $res->hashed, true);
-            if ($visible || ($secret && ($res->allows('insert') || $res->allows('update')))) {
-                $out[] = array('name' => $name, 'type' => $c['type'], 'visible' => $visible, 'secret' => $secret,
-                    'writable' => self::writable($res, $c), 'nullable' => $c['nullable'],
+            $visible = in_array($name, $res->columns, true) || in_array($name, $res->masked, true);
+            $insertable = isset($insert[$name]) && !($name === $res->owner && $res->fillsOwner());
+            $rel = $res->relations[$name] ?? $res->links[$name] ?? null;
+            $choices = $rel && isset($rel['to']) ? self::choices($rel, $resource, $db) : null;
+            if ($visible || $insertable || isset($update[$name])) {
+                $out[] = array('name' => $name, 'label' => $res->conf['labels'][$name] ?? $name,
+                    'multiple' => $c['type'] === 'list', 'choices' => $choices,
+                    'type' => $c['type'], 'visible' => $visible,
+                    'sortable' => in_array($name, $res->columns, true),
+                    'secret' => in_array($name, $res->hashed, true), 'insertable' => $insertable,
+                    'update' => $update[$name] ?? 'no', 'options' => $c['options'], 'nullable' => $c['nullable'],
                     'required' => !$c['nullable'] && !$c['hasDefault'], 'maxLength' => $c['maxLength']);
             }
+        }
+        $order = array_flip(array_keys((array)($res->conf['labels'] ?? array())));
+        if ($order) {
+            $place = function (array $c) use ($order, $res) {
+                return $c['name'] === $res->idCol ? -1 : ($order[$c['name']] ?? 1000);
+            };
+            usort($out, function ($a, $b) use ($place) {
+                return $place($a) <=> $place($b);
+            });
         }
         return $out;
     }

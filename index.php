@@ -46,7 +46,7 @@ th, td { text-align:left; padding:.5rem .85rem; border-bottom:1px solid var(--li
 tbody tr:last-child td { border-bottom:0; } tbody tr:hover { background:var(--hover); }
 th { padding:0; white-space:nowrap; }
 th button { border:0; background:none; width:100%; text-align:left; font-weight:600; padding:.5rem .85rem; }
-td { max-width:24rem; overflow-wrap:anywhere; } td.num { text-align:right; font-variant-numeric:tabular-nums; }
+td { max-width:24rem; overflow-wrap:break-word; } td.num { text-align:right; font-variant-numeric:tabular-nums; }
 th.num button { text-align:right; }
 td.act { white-space:nowrap; text-align:right; } td.act button { min-height:2rem; padding:.15rem .6rem; margin-left:.3rem; }
 .soft { color:var(--soft); } .empty { padding:2rem; text-align:center; }
@@ -59,8 +59,11 @@ dialog { width:min(30rem,calc(100vw - 2rem)); border:1px solid var(--line); bord
 dialog::backdrop { background:rgb(0 0 0 / .45); }
 dialog h2 { font-size:1.1rem; margin:0 0 1rem; }
 label { display:block; margin-bottom:.85rem; font-weight:600; font-size:.92rem; }
-label input, label textarea { display:block; width:100%; margin-top:.25rem; font-weight:400; }
+label input:not([type=checkbox]), label textarea, label select { display:block; width:100%; margin-top:.25rem; font-weight:400; }
 label small { font-weight:400; color:var(--soft); }
+fieldset { border:1px solid var(--line); border-radius:6px; margin:0 0 .85rem; padding:.4rem .75rem; }
+legend { font-weight:600; font-size:.92rem; }
+fieldset label { display:inline-flex; align-items:center; gap:.35rem; margin:0 1rem .35rem 0; font-weight:400; }
 .end { display:flex; justify-content:flex-end; gap:.5rem; } .err { color:var(--bad); margin:0 0 .85rem; }
 </style>
 </head>
@@ -99,13 +102,13 @@ var tr = {
   edit:"Düzenle", del:"Sil", cancel:"Vazgeç", save:"Kaydet", prev:"Önceki", next:"Sonraki", page:"Sayfa {0} / {1}, {2} kayıt",
   none:"Kayıt bulunamadı.", noTables:"Görebileceğiniz tablo yok. Giriş yapmayı deneyin.", sure:"{0} numaralı kayıt silinsin mi? Bu işlem geri alınamaz.",
   saved:"Kaydedildi.", deleted:"Silindi.", keep:"boş bırakılırsa değişmez", required:"zorunlu", expired:"Oturum sona erdi, yeniden giriş yapın.",
-  offline:"Sunucuya ulaşılamadı.", auto:"Boş bırakılırsa varsayılan değer kullanılır"
+  offline:"Sunucuya ulaşılamadı.", empty:"(boş)", auto:"Boş bırakılırsa varsayılan değer kullanılır"
 }, en = {
   login:"Log in", logout:"Log out", user:"Username", pass:"Password", search:"Search this table", add:"Add row",
   edit:"Edit", del:"Delete", cancel:"Cancel", save:"Save", prev:"Previous", next:"Next", page:"Page {0} of {1}, {2} rows",
   none:"No rows found.", noTables:"There are no tables you can see. Try logging in.", sure:"Delete row {0}? This cannot be undone.",
   saved:"Saved.", deleted:"Deleted.", keep:"leave empty to keep", required:"required", expired:"Your session ended, please log in again.",
-  offline:"Could not reach the server.", auto:"Leave empty for the default value"
+  offline:"Could not reach the server.", empty:"(empty)", auto:"Leave empty for the default value"
 };
 var errorsTr = {
   "Invalid username or password":"Kullanıcı adı veya şifre yanlış.", "Username and password are required":"Kullanıcı adı ve şifre gerekli.",
@@ -115,7 +118,10 @@ var errorsTr = {
   "A required field is empty":"Zorunlu bir alan boş.", "A required field is missing":"Zorunlu bir alan eksik.", "A value is too long":"Bir değer çok uzun.",
   "A number is out of range":"Bir sayı izin verilen aralığın dışında.", "A value has the wrong format":"Bir değerin biçimi yanlış.",
   "Server is not configured yet (see the PHP error log)":"Sunucu henüz ayarlanmamış. PHP hata kaydına bakın.",
-  "Service temporarily unavailable":"Veritabanına şu anda ulaşılamıyor.", "No valid fields were sent":"Kaydedilecek bir değer girilmedi."
+  "Service temporarily unavailable":"Veritabanına şu anda ulaşılamıyor.", "No valid fields were sent":"Kaydedilecek bir değer girilmedi.",
+  "You are not allowed to write these fields":"Bu alanları değiştirme yetkiniz yok.",
+  "You are not allowed to select here":"Bunu görme yetkiniz yok.", "You are not allowed to insert here":"Buraya ekleme yetkiniz yok.",
+  "You are not allowed to update here":"Burayı değiştirme yetkiniz yok.", "You are not allowed to delete here":"Buradan silme yetkiniz yok."
 };
 var turkish = /^tr\b/i.test(navigator.language || ""), words = turkish ? tr : en;
 document.documentElement.lang = turkish ? "tr" : "en";
@@ -150,12 +156,19 @@ function setSession(value) {
   $("who").textContent = value ? value.username : ""; $("login").hidden = !!value; $("logout").hidden = !value;
 }
 function can(op) { return current.operations.indexOf(op) >= 0; }
+// "own" rights: the server decides, this only hides buttons that cannot work.
+function ownRow(row) {
+  return !state.ownIds || state.ownIds.map(String).indexOf(String(row[current.id])) >= 0;
+}
+function updatable(row) {
+  return current.columns.filter(function (c) { return c.update === "all" || (c.update === "own" && ownRow(row)); });
+}
 
 async function loadTables() {
   var spec = await call("GET", "openapi.json"), old = current && current.path;
-  tables = Object.values(spec.paths).map(function (p) { return p["x-table"]; }).filter(function (x) { return x && x.operations.indexOf("select") >= 0; });
+  tables = Object.values(spec.paths).map(function (p) { return p["x-table"]; }).filter(function (x) { return x && x.menu !== false && x.operations.indexOf("select") >= 0; });
   $("tabs").replaceChildren.apply($("tabs"), tables.map(function (x) {
-    return el("button", { type: "button", textContent: x.path, onclick: guard(function () { say(); return open(x); }) });
+    return el("button", { type: "button", textContent: x.title, onclick: guard(function () { say(); return open(x); }) });
   }));
   $("view").hidden = !tables.length;
   if (!tables.length) { current = null; say(t("noTables")); return; }
@@ -163,7 +176,7 @@ async function loadTables() {
 }
 async function open(table) {
   current = table; state = { page: 1, sort: "", dir: "asc" }; $("search").value = "";
-  Array.prototype.forEach.call($("tabs").children, function (b) { b.setAttribute("aria-current", b.textContent === table.path); });
+  Array.prototype.forEach.call($("tabs").children, function (b) { b.setAttribute("aria-current", b.textContent === table.title); });
   $("add").hidden = !can("insert");
   await refresh();
 }
@@ -173,24 +186,27 @@ async function refresh() {
   if ($("search").value) q.set("search", $("search").value);
   var path = encodeURIComponent(current.path) + "?" + q, table = current, data = await call("GET", path);
   if (mine !== run) return; // a newer request has replaced this one
+  state.ownIds = data.info.ownIds;
   if (state.page > 1 && !data.data.length) { state.page = Math.max(1, data.info.numberOfPages); return refresh(); }
   var cols = table.columns.filter(function (c) { return c.visible; });
   var actions = table.id && (can("update") || can("delete"));
   $("head").replaceChildren.apply($("head"), cols.map(function (c) {
+    if (!c.sortable) return el("th", { scope: "col" }, [el("button", { type: "button", textContent: c.label, disabled: true })]);
     var on = state.sort === c.name, th = el("th", { scope: "col", className: numeric.test(c.type) ? "num" : "" }, [
-      el("button", { type: "button", textContent: c.name + (on ? (state.dir === "asc" ? " ↑" : " ↓") : ""), onclick: guard(function () {
+      el("button", { type: "button", textContent: c.label + (on ? (state.dir === "asc" ? " ↑" : " ↓") : ""), onclick: guard(function () {
         state.dir = on && state.dir === "asc" ? "desc" : "asc"; state.sort = c.name; state.page = 1; return refresh(); }) })]);
     if (on) th.setAttribute("aria-sort", state.dir === "asc" ? "ascending" : "descending");
     return th;
   }).concat(actions ? [el("th")] : []));
   $("rows").replaceChildren.apply($("rows"), data.data.map(function (row) {
     var cells = cols.map(function (c) {
-      var v = row[c.name];
-      return el("td", { textContent: v === null ? "NULL" : v, className: (numeric.test(c.type) ? "num " : "") + (v === null ? "soft" : "") });
+      var v = shown(c, row[c.name]);
+      return el("td", { textContent: v === null ? "NULL" : v === undefined ? "—" : v,
+        className: (!c.choices && numeric.test(c.type) ? "num " : "") + (v === null ? "soft" : "") });
     });
     if (actions) cells.push(el("td", { className: "act" }, [].concat(
-      can("update") ? [el("button", { type: "button", textContent: t("edit"), onclick: function () { edit(row); } })] : [],
-      can("delete") ? [el("button", { type: "button", className: "danger", textContent: t("del"), onclick: function () { remove(row); } })] : [])));
+      can("update") && updatable(row).length ? [el("button", { type: "button", textContent: t("edit"), onclick: function () { edit(row); } })] : [],
+      can("delete") && (table.deleteScope === "all" || ownRow(row)) ? [el("button", { type: "button", className: "danger", textContent: t("del"), onclick: function () { remove(row); } })] : [])));
     return el("tr", {}, cells);
   }));
   $("empty").hidden = data.data.length > 0;
@@ -200,6 +216,18 @@ async function refresh() {
   $("url").textContent = "GET api.php/" + path;
 }
 
+// Ids are shown by the name of what they point to; lists as "a, b".
+function shown(c, v) {
+  if (/_values$/.test(c.name) && typeof v === "string" && v.charAt(0) === "{") {
+    try { return Object.entries(JSON.parse(v)).map(function (e) { return e[0] + ": " + e[1]; }).join(", "); } catch (e) {}
+  }
+  if (Array.isArray(v)) return v.join(", ");
+  if (c.choices && !c.multiple && v !== null && v !== undefined) {
+    var hit = c.choices.find(function (o) { return String(o.id) === String(v); });
+    if (hit) return hit.label;
+  }
+  return v;
+}
 function ask(title, fields, okText, submit) {
   $("title").textContent = title; $("fields").replaceChildren.apply($("fields"), fields);
   $("ok").textContent = okText; $("error").hidden = true; onSubmit = submit; $("dialog").showModal();
@@ -213,20 +241,43 @@ $("form").onsubmit = async function (event) {
 function rowPath(row) { return encodeURIComponent(current.path) + "/" + encodeURIComponent(row[current.id]); }
 function edit(row) {
   var inputs = {};
-  var fields = current.columns.filter(function (c) { return c.writable && !(row && c.name === current.id); }).map(function (c) {
-    var old = row && !c.secret && row[c.name] !== null ? String(row[c.name]) : "";
-    var input = el(/text/.test(c.type) ? "textarea" : "input", { value: old, name: c.name });
+  var usable = row ? updatable(row) : current.columns.filter(function (c) { return c.insertable; });
+  var fields = usable.map(function (c) {
+    var value = row ? row[c.name] : undefined;
+    if (c.multiple && c.choices) {
+      var chosen = value || [];
+      var boxes = c.choices.map(function (o) {
+        return el("input", { type: "checkbox", value: String(o.label), checked: chosen.indexOf(o.label) >= 0 });
+      });
+      inputs[c.name] = { col: c, old: JSON.stringify(chosen.slice().sort()), read: function () {
+        return boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
+      } };
+      return el("fieldset", {}, [el("legend", { textContent: c.label })].concat(boxes.map(function (b) {
+        return el("label", {}, [b, b.value]);
+      })));
+    }
+    var old = row && !c.secret && value !== null && value !== undefined ? String(Array.isArray(value) ? value.join(",") : value) : "";
+    var choices = c.choices ? c.choices.map(function (o) { return [String(o.id), o.label]; })
+      : c.options ? c.options.map(function (o) { return [o, o]; }) : null;
+    var input;
+    if (choices) {
+      input = el("select", { name: c.name }, [el("option", { value: "", textContent: t("empty") })].concat(
+        choices.map(function (o) { return el("option", { value: o[0], textContent: o[1] }); })));
+      input.value = old;
+    } else input = el(/text/.test(c.type) ? "textarea" : "input", { value: old, name: c.name });
     if (c.secret) { input.type = "password"; input.autocomplete = "new-password"; }
     if (numeric.test(c.type)) input.inputMode = "decimal";
-    inputs[c.name] = { input: input, old: old, col: c };
+    inputs[c.name] = { col: c, old: old, read: function () { return input.value; } };
     var note = c.secret && row ? t("keep") : c.required ? t("required") : row ? "" : t("auto");
-    return el("label", {}, [c.name + " ", el("small", { textContent: note }), input]);
+    return el("label", {}, [c.label + " ", el("small", { textContent: note }), input]);
   });
   ask(row ? t("edit") : t("add"), fields, t("save"), async function () {
     var body = {};
     Object.keys(inputs).forEach(function (name) {
-      var f = inputs[name], v = f.input.value;
-      if (row ? v !== f.old : (v !== "" || (f.col.required && !f.col.secret)))
+      var f = inputs[name], v = f.read();
+      if (Array.isArray(v)) {
+        if (row ? JSON.stringify(v.slice().sort()) !== f.old : v.length) body[name] = v;
+      } else if (row ? v !== f.old : (v !== "" || (f.col.required && !f.col.secret)))
         body[name] = v === "" && f.col.nullable ? null : v;
     });
     if (row && !Object.keys(body).length) return;
@@ -243,7 +294,7 @@ $("login").onclick = function () {
   var user = el("input", { autocomplete: "username", autocapitalize: "none" }), pass = el("input", { type: "password", autocomplete: "current-password" });
   ask(t("login"), [el("label", {}, [t("user"), user]), el("label", {}, [t("pass"), pass])], t("login"), async function () {
     var data = await call("POST", "login", { username: user.value, password: pass.value });
-    setSession({ token: data.info.login.token, username: data.info.login.username }); say(); await loadTables();
+    setSession({ token: data.info.login.token, username: data.info.login.username, userId: data.info.login.userId }); say(); await loadTables();
   });
 };
 $("logout").onclick = guard(function () { setSession(null); say(); return loadTables(); });

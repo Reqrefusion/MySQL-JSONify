@@ -1,5 +1,24 @@
 # Changelog
 
+## 5.0.0
+
+### Changed
+- Numeric permission levels are replaced by a permissions table with rules per
+  path, field, role and user.
+- Roles are a table, linked to users through a relation table.
+- Sections, fields, rules and who has them are related tables.
+
+### Added
+- Relations are read from foreign keys and shown as fields of one row.
+- A change log of every write (`logs`).
+
+### Upgrading from 4.0.0
+A configuration with the old settings is refused. If the 4.0.0 setup tool made
+your login table, first rename it: `RENAME TABLE jsonify_users TO users;`. Then
+run `php tools/setup.php` with a new configuration file to create the roles,
+rules and log tables, give your administrators the `admin` role in
+`user_roles`, add your rules, and compare `details.php.templ`.
+
 ## 4.0.0
 
 ### Fixed (problems in 3.0.0)

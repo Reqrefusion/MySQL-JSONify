@@ -27,7 +27,9 @@ function handle(array $obj): array
 {
     $request = new DataHandler();
     $connect = new Connect($obj['database']);
-    $auth = new Auth($obj, $connect);
+    $obj = Relations::expand($obj, $connect);
+    $journal = new Journal($connect, $obj);
+    $auth = new Auth($obj, $connect, $journal);
     $login = $obj['login'] ?? array();
     $known = isset($obj['paths'][$request->path]);
     $statement = $request->params['statement'] ?? '';
@@ -37,19 +39,29 @@ function handle(array $obj): array
     }
 
     $auth->identify();
-    if ($request->path === 'openapi.json' && !$known && $request->method === 'GET') {
-        $resources = array();
-        foreach ($obj['paths'] as $name => $conf) {
-            $resources[] = new Resource((string)$name, $conf, $login, $connect, $auth);
+    $journal->actor($auth->userId, $auth->username);
+    $permissions = new Permissions($connect, $obj['permissionsTable'] ?? 'permissions',
+        $login['roles'] ?? array(), $auth->userId, $auth->roles, $auth->identified);
+    $resource = function (string $name) use ($obj, $login, $connect, $auth, $permissions) {
+        $conf = $obj['paths'][$name];
+        // Nobody rewrites history: the log can only be read.
+        if (in_array(strtolower($conf['name']), array(strtolower($obj['logTable'] ?? 'logs'),
+            Catalog::RESOURCES, Catalog::FIELDS), true)) {
+            $conf['readonly'] = true;
         }
-        return OpenApi::build($resources, $_SERVER['SCRIPT_NAME'], (bool)$login);
+        return new Resource($name, $conf, $obj['paths'], $login, $connect, $auth, $permissions, $obj['guarded']);
+    };
+    if ($request->path === 'openapi.json' && !$known && $request->method === 'GET') {
+        Catalog::sync($obj['paths'], $connect);
+        $names = array_map('strval', array_keys($obj['paths']));
+        return OpenApi::build(array_map($resource, $names), $resource, $connect, $_SERVER['SCRIPT_NAME'], (bool)$login);
     }
     if (!$known) {
         throw new ApiException('Unknown path', 404);
     }
 
-    $resource = new Resource($request->path, $obj['paths'][$request->path], $login, $connect, $auth);
-    $sql = new SQLify($resource, $request, $connect, (int)($obj['maxLimit'] ?? 1000));
+    $resource = $resource($request->path);
+    $sql = new SQLify($resource, $request, $connect, (int)($obj['maxLimit'] ?? 1000), $journal);
     switch ($request->method) {
         case 'GET':
         case 'HEAD':

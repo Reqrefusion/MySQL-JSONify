@@ -1,7 +1,7 @@
 <?php
 
 /**
- * Works out who is calling. A LOWER level means MORE privilege; 0 is admin.
+ * Works out who is calling. What the caller may do is decided by Permissions.
  *
  *  - `Authorization: Bearer <token>` (or the older `?token=`) for users
  *  - an optional HMAC header pair for trusted servers
@@ -9,21 +9,23 @@
  */
 class Auth
 {
-    public int $level;
-    public int $guestLevel;
     /** Id of the logged-in user, or null. */
     public $userId = null;
+    /** Names of the caller's roles. */
+    public array $roles = array();
     public bool $identified = false;
+    /** Name written to the log. */
+    public ?string $username = null;
 
     private array $conf;
     private Connect $connect;
+    private Journal $journal;
 
-    public function __construct(array $conf, Connect $connect)
+    public function __construct(array $conf, Connect $connect, Journal $journal)
     {
         $this->conf = $conf;
         $this->connect = $connect;
-        $this->guestLevel = (int)($conf['guestLevel'] ?? 999);
-        $this->level = $this->guestLevel;
+        $this->journal = $journal;
     }
 
     public function identify(): void
@@ -40,7 +42,10 @@ class Auth
             if (!$header->verifyToken($_SERVER[$public], $_SERVER[$private], $this->conf['serverKey'])) {
                 throw new ApiException('Invalid header token', 401);
             }
-            $this->level = min($this->level, (int)($this->conf['headerTokenLevel'] ?? 0));
+            // A trusted server acts as its own role, not as a user.
+            $this->userId = null;
+            $this->roles = array((string)($this->conf['headerTokenRole'] ?? 'admin'));
+            $this->username = 'server:' . $_SERVER[$public];
             $this->identified = true;
         }
     }
@@ -63,7 +68,7 @@ class Auth
         } catch (Throwable $e) {
             $payload = null;
         }
-        // Look the user up again: a deleted user, a changed level or a changed
+        // Look the user up again: a deleted user, a changed role or a changed
         // password takes effect at once instead of when the token expires.
         $user = $login && isset($payload->userId, $payload->pv)
             ? $this->findUser($login['userId'], $payload->userId) : null;
@@ -71,8 +76,21 @@ class Auth
             throw new ApiException('Invalid or expired token', 401, array('WWW-Authenticate: Bearer'));
         }
         $this->userId = $user[$login['userId']];
-        $this->level = (int)$user[$login['authorityLevel']];
+        $this->username = (string)$user[$login['username']];
+        $this->roles = $this->rolesOf($this->userId);
         $this->identified = true;
+    }
+
+    /** The user's roles, read through the user-role relation table. */
+    private function rolesOf($userId): array
+    {
+        $roles = $this->conf['login']['roles'] ?? null;
+        if (!$roles) {
+            return array();
+        }
+        return array_column($this->connect->rows('SELECT r.' . backTick($roles['name']) . ' AS name FROM ' .
+            backTick($roles['through']) . ' j JOIN ' . backTick($roles['table']) . ' r ON r.`id` = j.' .
+            backTick($roles['role']) . ' WHERE j.' . backTick($roles['user']) . ' = ?', array($userId)), 'name');
     }
 
     private function findUser(string $column, $value): ?array
@@ -153,9 +171,9 @@ class Auth
         $hash = password_hash($password, PASSWORD_DEFAULT);
         $column = $this->connect->schema($login['table'])[$login['password']] ?? null;
         if ($column && ($column['maxLength'] ?? 0) >= strlen($hash)) {
-            $this->connect->write('UPDATE ' . backTick($login['table']) . ' SET ' .
-                backTick($login['password']) . ' = ? WHERE ' . backTick($login['userId']) . ' = ?',
-                array($hash, $user[$login['userId']]));
+            $this->journal->actor($user[$login['userId']], (string)$user[$login['username']]);
+            $this->journal->update($login['table'], array($login['password'] => $hash),
+                ' WHERE v.' . backTick($login['userId']) . ' = ?', array($user[$login['userId']]));
             $user[$login['password']] = $hash;
         } else {
             error_log('[MySQL-JSONify] The password column is too short for a hash; use VARCHAR(255)');

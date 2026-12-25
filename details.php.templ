@@ -4,9 +4,9 @@
  * Configuration template. Easiest: run `php tools/setup.php`, which writes
  * details.php for you. By hand: copy this file to details.php and edit it.
  *
- * LEVELS: a lower number means more privilege, 0 is the administrator.
- * Each path names the level needed to select, insert, update and delete.
- * Leave one out and reading is public, writing is for administrators only.
+ * Who may do what is NOT written here but in the permissions table, per path,
+ * per field and per role or user. Edit it in the admin screen (path
+ * "permissions"). Without a rule nothing is allowed.
  */
 return array(
 
@@ -22,8 +22,11 @@ return array(
         "password" => "XXX",
     ),
 
-    // Level of visitors who are not logged in.
-    "guestLevel" => 999,
+    // The table with the permission rules; see mysql-jsonify.sql for its layout.
+    "permissionsTable" => "permissions",
+
+    // Every change made through the API is recorded here.
+    "logTable" => "logs",
 
     // Most rows returned by one request.
     "maxLimit" => 1000,
@@ -35,48 +38,99 @@ return array(
     // Optional token header pair for trusted servers.
     // "headerPrivateToken" => "HTTP_X_PRIVATE_KEY",
     // "headerPublicToken"  => "HTTP_X_PUBLIC_KEY",
-    // "headerTokenLevel"   => 0,
+    // "headerTokenRole"    => "admin",
 
     // The table holding your users. Its password column is always hidden and
-    // always stored as a hash. Remove this block to switch login off.
+    // always stored as a hash. Roles are a table of their own, linked to users
+    // by a relation table. Remove this block to switch login off.
     "login" => array(
         "table" => "users",
         "userId" => "id",
         "username" => "username",
         "password" => "password",       // VARCHAR(255)
-        "authorityLevel" => "authority",
+        "roles" => array(
+            "table" => "roles", "name" => "name",
+            "through" => "user_roles", "user" => "user_id", "role" => "role_id",
+        ),
         "expirationRemainingHours" => 6,
         "maxAttempts" => 5,             // wrong passwords allowed ...
         "lockMinutes" => 15,            // ... within this many minutes
     ),
 
+    // What the API offers. Relations need no description: they are read from
+    // the foreign keys (see classes/Relations.php). A relation table shows up
+    // as a field on both sides, a table that hangs on one row (prices) as fields
+    // of that row, and other foreign keys show names instead of ids.
+    //
+    //   "owner"   whose row it is, for 'own' rules: a column, or a relation table
+    //   "title", "labels"  what the admin screen calls things
+    //   "fields"  only to rename a relation field or to describe one by hand
+    //   "label"   the column that names a row (default: name, title, username)
+    //   "auto"    false = no automatic relation fields
+    //   "skip"    relation tables not to show on this path
+    //   "menu"    false = no tab of its own in the admin screen
+    //   "hidden", "hashed", "key"  never shown / stored as hash / id column
     "paths" => array(
 
-        // api.php/products
         "products" => array(
-            "name" => "Shop_Products",
-            "select" => 999,
-            "insert" => 1,
-            "update" => 1,
-            "delete" => 1,
-            // Everyone above level 0 can only add, change and delete rows
-            // whose user_id is their own. Add "read" => true to limit
-            // reading in the same way.
-            "owner" => array("column" => "user_id", "bypassLevel" => 0),
+            "name" => "products",
+            "title" => "Ürünler",
+            "labels" => array("name" => "Ürün adı", "categories" => "Kategoriler",
+                "price" => "Satış fiyatı", "owners" => "Sorumlu"),
+            "owner" => array("through" => "user_products", "here" => "product_id", "user" => "user_id"),
+            "fields" => array(
+                // Without these they would be called "amount" and "users".
+                "price" => array("type" => "child", "table" => "prices",
+                    "here" => "product_id", "value" => "amount"),
+                "owners" => array("type" => "many", "to" => "users", "label" => "username",
+                    "through" => "user_products", "here" => "product_id", "there" => "user_id"),
+            ),
         ),
 
-        // api.php/users
+        "categories" => array(
+            "name" => "categories",
+            "title" => "Kategoriler",
+            "labels" => array("name" => "Kategori", "products" => "Ürünler"),
+        ),
+
         "users" => array(
             "name" => "users",
-            "select" => 0,
-            "insert" => 0,
-            "update" => 0,
-            "delete" => 0,
-            // More options, for any path:
-            // "hidden"    => array("secret_note"),   never shown
-            // "hashed"    => array("pin"),           stored as a hash
-            // "notUpdate" => array("status" => 0),   writable from level 0
-            // "key"       => "code",                 id column, if no primary key
+            "title" => "Kullanıcılar",
+            "labels" => array("username" => "Kullanıcı adı", "password" => "Şifre", "roles" => "Roller",
+                "products" => "Ürünleri"),
+            "owner" => "id",
+            "skip" => array("user_permissions"),
+        ),
+
+        "roles" => array(
+            "name" => "roles",
+            "title" => "Roller",
+            "labels" => array("name" => "Rol", "users" => "Kullanıcılar"),
+            "skip" => array("role_permissions"),
+        ),
+
+        // Which field, and what may be done. Who has the rule is kept in the
+        // relation tables, shown here as "roles" and "users".
+        "permissions" => array(
+            "name" => "permissions",
+            "title" => "İzinler",
+            "labels" => array("field_id" => "Bölüm ve alan", "roles" => "Roller", "users" => "Kullanıcılar",
+                "can_select" => "Görme", "can_insert" => "Ekleme",
+                "can_update" => "Değiştirme", "can_delete" => "Silme"),
+        ),
+
+        // Sections and their fields, filled in by the program.
+        "sections" => array("name" => "resources", "menu" => false),
+        "fields" => array("name" => "fields", "menu" => false, "label" => "label"),
+
+        // Read only. Who changed what, when, from which value to which.
+        "log" => array(
+            "name" => "logs",
+            "title" => "Kayıt geçmişi",
+            "order" => "id,desc",
+            "labels" => array("created_at" => "Zaman", "user_id" => "Kullanıcı no", "username" => "Kim",
+                "table_name" => "Tablo", "row_key" => "Kayıt", "action" => "İşlem",
+                "old_values" => "Eski değer", "new_values" => "Yeni değer"),
         ),
     ),
 );

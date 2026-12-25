@@ -90,6 +90,23 @@ class Connect
         return $this->run($sql, $params)->rowCount();
     }
 
+    /** Run several writes that must all happen or none. */
+    public function transaction(callable $work)
+    {
+        if ($this->db->inTransaction()) {
+            return $work();
+        }
+        $this->db->beginTransaction();
+        try {
+            $result = $work();
+            $this->db->commit();
+            return $result;
+        } catch (Throwable $e) {
+            $this->db->rollBack();
+            throw $e;
+        }
+    }
+
     public function lastInsertId(): string
     {
         return (string)$this->db->lastInsertId();
@@ -103,7 +120,7 @@ class Connect
             foreach ($this->rows(
                 'SELECT COLUMN_NAME AS name, DATA_TYPE AS type, IS_NULLABLE AS nullable, ' .
                 'COLUMN_DEFAULT AS def, COLUMN_KEY AS keytype, EXTRA AS extra, ' .
-                'CHARACTER_MAXIMUM_LENGTH AS maxlen FROM INFORMATION_SCHEMA.COLUMNS ' .
+                'CHARACTER_MAXIMUM_LENGTH AS maxlen, COLUMN_TYPE AS fulltype FROM INFORMATION_SCHEMA.COLUMNS ' .
                 'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION',
                 array($table)) as $c) {
                 $columns[$c['name']] = array(
@@ -115,6 +132,9 @@ class Connect
                     'autoIncrement' => stripos($c['extra'], 'auto_increment') !== false,
                     'generated' => preg_match('/(VIRTUAL|STORED|PERSISTENT)/i', $c['extra']) === 1,
                     'maxLength' => $c['maxlen'] === null ? null : (int)$c['maxlen'],
+                    // The choices of an ENUM column, for the admin screen.
+                    'options' => strtolower($c['type']) === 'enum'
+                        ? str_getcsv(substr($c['fulltype'], 5, -1), ',', "'", '') : null,
                 );
             }
             if (!$columns) {

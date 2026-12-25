@@ -68,10 +68,22 @@ function orderOrganizer(string $order, array $columns, $idCol): string
 }
 
 /** One comparison. $values is always a list. Appends to $params. */
-function filterClauseOrganizer(string $col, string $operator, array $values, array &$params): string
+function filterClauseOrganizer(string $col, string $operator, array $values, array &$params,
+    array $lists = array()): string
 {
     $q = backTick($col);
     $values = array_values($values);
+
+    // A list of names ("Laptop,Camera"): equality means "has this name".
+    if (in_array($col, $lists, true) && in_array($operator, array('eq', 'neq', 'in', 'nin'), true) && $values) {
+        $any = array();
+        foreach ($values as $value) {
+            $any[] = "FIND_IN_SET(?, $q) > 0";
+            $params[] = $value;
+        }
+        $sql = '(' . implode(' OR ', $any) . ')';
+        return $operator === 'neq' || $operator === 'nin' ? "NOT COALESCE($sql, 0)" : $sql;
+    }
 
     if ($operator === 'is') {
         return "$q IS NULL";
@@ -124,7 +136,7 @@ function filterClauseOrganizer(string $col, string $operator, array $values, arr
  * a column in every slice, so a mistyped name can never widen an update or
  * delete.
  */
-function filterOrganizer(string $filter, array $columns, bool $strict = false): array
+function filterOrganizer(string $filter, array $columns, bool $strict = false, array $lists = array()): array
 {
     $params = array();
     $sql = '';
@@ -168,7 +180,7 @@ function filterOrganizer(string $filter, array $columns, bool $strict = false): 
             if ($i > 0) {
                 $body .= ' ' . (array_shift($logical) ?? 'OR') . ' ';
             }
-            $body .= filterClauseOrganizer($col, $operator, $values, $params);
+            $body .= filterClauseOrganizer($col, $operator, $values, $params, $lists);
         }
         $sql .= ($sql === '' ? '' : " $join ") . "($body)";
         $join = array_shift($logical) ?? 'OR';
@@ -181,7 +193,7 @@ function filterOrganizer(string $filter, array $columns, bool $strict = false): 
  * Parse `where[column]=value` / `where[column][operator]=value` into
  * [sql, params]. All conditions are combined with AND.
  */
-function whereOrganizer(array $where, array $columns): array
+function whereOrganizer(array $where, array $columns, array $lists = array()): array
 {
     $params = array();
     $clauses = array();
@@ -203,7 +215,7 @@ function whereOrganizer(array $where, array $columns): array
                     throw new ApiException('Invalid where value');
                 }
             }
-            $clauses[] = filterClauseOrganizer($col, $operator, (array)$value, $params);
+            $clauses[] = filterClauseOrganizer($col, $operator, (array)$value, $params, $lists);
         }
     }
     return array(implode(' AND ', $clauses), $params);

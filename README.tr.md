@@ -29,8 +29,34 @@ tarayıcıda `http://127.0.0.1:8000/index.php` adresini açıp giriş yapın.
 
 Token'ı isteklerde `Authorization: Bearer <token>` başlığıyla gönderin.
 
+## İlişkili tablolar
+
+İlişkiler veritabanındaki yabancı anahtarlardan kendiliğinden okunur.
+
+- Bağımsız iki şey arasında **ilişki tablosu** olur (`user_roles`,
+  `product_categories`); iki tarafta da isim listesi olarak görünür.
+- Başka bir kayıt olmadan var olamayan veri (`prices`), bağlantıyı kendi içinde
+  taşır ve o kaydın bir alanı gibi görünür.
+
 ## Yetkiler
 
-Her kullanıcının bir seviyesi vardır. Sayı küçüldükçe yetki artar, 0
-yöneticidir. Hangi tabloda ne için hangi seviyenin gerektiği `details.php`
-içinde yazar. Ayrıntılar: [README.md](README.md)
+İzinler de aynı ilişki tablosu düzenindedir. Kural yoksa izin de yoktur.
+
+- `resources`: bölümler
+- `fields`: bölüme bağlı alanlar
+- `permissions`: bir alan için görme, ekleme, değiştirme, silme kuralı
+- `role_permissions`: kuralın hangi rollerde olduğu
+- `user_permissions`: kuralın hangi kullanıcılarda olduğu
+
+Yönetim ekranında bunlar tek formdur. Her işlem `no` (yok), `own`
+(yalnız kendi kayıtları), `all` (hepsi) ya da boş (bu kural karışmıyor).
+Kullanıcının kuralı rolününkinden önce gelir; birden fazla rol varsa en geniş
+izin geçerlidir.
+
+## Kayıt geçmişi
+
+API üzerinden yapılan her ekleme, değiştirme ve silme `logs` tablosuna
+yazılır: kim, ne zaman, hangi tablo ve kayıt, eski ve yeni değer. Şifreler
+`***` olarak görünür. Doğrudan veritabanında yapılan değişiklikler yazılmaz.
+
+Ayrıntılar: [README.md](README.md)
